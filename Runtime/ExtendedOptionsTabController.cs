@@ -41,12 +41,17 @@ namespace SRDebugger.OptionsExtend
 
         private const string RootCategoryTitle = "功能列表";
         private const string BackButtonName = "返回";
+        private const string SearchPlaceholder = "搜索...";
+        private const float SearchBarHeight = 36f;
+        private const float SearchBarTopMargin = 6f;
 
         private bool _queueRefresh;
         private bool _selectionModeEnabled;
         private Canvas _optionCanvas;
         private float _lastLiveBindRefreshTime;
         private string _selectedCategory;
+        private InputField _searchInputField;
+        private string _searchText = "";
 
         [RequiredField] public ActionControl ActionControlPrefab;
 
@@ -92,6 +97,7 @@ namespace SRDebugger.OptionsExtend
 
             PinPromptText.SetActive(false);
 
+            CreateSearchField();
             Populate();
 
             _optionCanvas = GetComponent<Canvas>();
@@ -175,13 +181,10 @@ namespace SRDebugger.OptionsExtend
             if (!b)
             {
                 SetSelectionModeEnabled(false);
-
-                if (!IsRootMenu)
-                {
-                    _selectedCategory = null;
-                    Clear();
-                    Populate();
-                }
+                ClearSearchText();
+                _selectedCategory = null;
+                Clear();
+                Populate();
 
                 Refresh();
             }
@@ -322,6 +325,16 @@ namespace SRDebugger.OptionsExtend
         protected void Populate()
         {
             var sortedOptions = BuildSortedOptions();
+
+            if (IsSearchActive)
+            {
+                SetPinUiVisible(false);
+                var hasSearchResults = CreateSearchResults(sortedOptions);
+                NoOptionsNotice.SetActive(!hasSearchResults);
+                RefreshCategorySelection();
+                return;
+            }
+
             if (!IsRootMenu && !sortedOptions.ContainsKey(_selectedCategory))
             {
                 _selectedCategory = null;
@@ -392,6 +405,31 @@ namespace SRDebugger.OptionsExtend
                 }
 
                 control.CachedTransform.SetParent(categoryInstance.CategoryGroup.Container, false);
+                hasCreated = true;
+            }
+
+            return hasCreated;
+        }
+
+        private bool CreateSearchResults(Dictionary<string, List<OptionDefinition>> sortedOptions)
+        {
+            SetSelectionModeEnabled(false);
+
+            var hasCreated = false;
+            var filter = _searchText.Trim();
+
+            foreach (var kv in sortedOptions.OrderBy(p => p.Key))
+            {
+                var matched = kv.Value
+                    .Where(o => o.Name.IndexOf(filter, StringComparison.OrdinalIgnoreCase) >= 0)
+                    .ToList();
+
+                if (matched.Count == 0)
+                {
+                    continue;
+                }
+
+                CreateCategory(kv.Key, matched);
                 hasCreated = true;
             }
 
@@ -498,6 +536,7 @@ namespace SRDebugger.OptionsExtend
         private void BackToRoot()
         {
             SetSelectionModeEnabled(false);
+            ClearSearchText();
             _selectedCategory = null;
             Clear();
             Populate();
@@ -506,6 +545,144 @@ namespace SRDebugger.OptionsExtend
         private bool IsRootMenu
         {
             get { return string.IsNullOrEmpty(_selectedCategory); }
+        }
+
+        private bool IsSearchActive
+        {
+            get { return !string.IsNullOrWhiteSpace(_searchText); }
+        }
+
+        private void CreateSearchField()
+        {
+            if (_searchInputField != null)
+            {
+                return;
+            }
+
+            var scrollRect = ContentContainer.GetComponentInParent<ScrollRect>();
+            if (scrollRect == null)
+            {
+                return;
+            }
+
+            var parent = scrollRect.transform as RectTransform;
+            var inputGo = DefaultControls.CreateInputField(new DefaultControls.Resources());
+            inputGo.name = "SR_SearchField";
+            inputGo.transform.SetParent(parent, false);
+            inputGo.transform.SetAsLastSibling();
+
+            var rect = inputGo.GetComponent<RectTransform>();
+            rect.anchorMin = new Vector2(0f, 1f);
+            rect.anchorMax = new Vector2(1f, 1f);
+            rect.pivot = new Vector2(0.5f, 1f);
+            rect.anchoredPosition = new Vector2(0f, -SearchBarTopMargin);
+            rect.sizeDelta = new Vector2(0f, SearchBarHeight);
+
+            _searchInputField = inputGo.GetComponent<InputField>();
+            ApplySearchFieldStyle(_searchInputField);
+
+            AdjustViewportForSearchBar(scrollRect);
+
+#if UNITY_5_3_OR_NEWER
+            _searchInputField.onValueChanged.AddListener(OnSearchTextChanged);
+#else
+            _searchInputField.onValueChange.AddListener(OnSearchTextChanged);
+#endif
+        }
+
+        private void ApplySearchFieldStyle(InputField inputField)
+        {
+            var font = GetSearchFieldFont();
+
+            var text = inputField.textComponent;
+            if (text != null)
+            {
+                text.font = font;
+                text.fontSize = 14;
+                text.color = Color.white;
+                text.supportRichText = false;
+                text.raycastTarget = false;
+            }
+
+            var placeholder = inputField.placeholder as Text;
+            if (placeholder != null)
+            {
+                placeholder.font = font;
+                placeholder.text = SearchPlaceholder;
+                placeholder.fontStyle = FontStyle.Italic;
+                placeholder.fontSize = 14;
+                placeholder.color = new Color(0.74f, 0.74f, 0.74f, 1f);
+                placeholder.raycastTarget = false;
+            }
+
+            var background = inputField.GetComponent<Image>();
+            if (background != null)
+            {
+                background.color = new Color(0.26f, 0.26f, 0.26f, 1f);
+                background.raycastTarget = true;
+            }
+
+            inputField.lineType = InputField.LineType.SingleLine;
+            inputField.readOnly = false;
+            inputField.customCaretColor = true;
+            inputField.caretColor = Color.white;
+        }
+
+        private Font GetSearchFieldFont()
+        {
+            if (PinPromptText != null)
+            {
+                var referenceText = PinPromptText.GetComponent<Text>();
+                if (referenceText != null && referenceText.font != null)
+                {
+                    return referenceText.font;
+                }
+            }
+
+            var legacyFont = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
+            if (legacyFont != null)
+            {
+                return legacyFont;
+            }
+
+            return Resources.GetBuiltinResource<Font>("Arial.ttf");
+        }
+
+        private static void AdjustViewportForSearchBar(ScrollRect scrollRect)
+        {
+            var viewport = scrollRect.viewport;
+            if (viewport == null)
+            {
+                return;
+            }
+
+            var topInset = SearchBarTopMargin + SearchBarHeight + 6f;
+            viewport.offsetMax = new Vector2(viewport.offsetMax.x, -topInset);
+        }
+
+        private void OnSearchTextChanged(string text)
+        {
+            _searchText = text ?? "";
+            _selectedCategory = null;
+            SetSelectionModeEnabled(false);
+            Clear();
+            Populate();
+        }
+
+        private void ClearSearchText()
+        {
+            _searchText = "";
+
+            if (_searchInputField == null)
+            {
+                return;
+            }
+
+#if UNITY_5_3_OR_NEWER
+            _searchInputField.SetTextWithoutNotify("");
+#else
+            _searchInputField.text = "";
+#endif
         }
 
         private void SetPinUiVisible(bool visible)
