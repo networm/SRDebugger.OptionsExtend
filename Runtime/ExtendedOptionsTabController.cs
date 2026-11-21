@@ -300,6 +300,11 @@ namespace SRDebugger.OptionsExtend
 
         private void OnCategorySelectionToggle(CategoryInstance category, bool selected)
         {
+            if (_isTogglingCategory)
+            {
+                return;
+            }
+
             _isTogglingCategory = true;
 
             for (var i = 0; i < category.Options.Count; i++)
