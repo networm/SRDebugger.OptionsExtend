@@ -1,0 +1,11 @@
+{
+  "name": "com.networm.srdebugger-options-extend",
+  "displayName": "SRDebugger Options Extend",
+  "version": "1.0.0",
+  "unity": "2021.3",
+  "description": "Drop-in Options tab enhancements for SRDebugger. Replaces the Options page controller at runtime without overwriting StompyRobot scripts.",
+  "author": {
+    "name": "狂飙",
+    "email": "networm@live.com"
+  }
+}
