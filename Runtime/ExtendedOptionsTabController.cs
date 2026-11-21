@@ -332,9 +332,9 @@ namespace SRDebugger.OptionsExtend
                 return;
             }
 
-            if (!IsRootMenu && !sortedOptions.ContainsKey(_selectedCategory))
+            while (!IsRootMenu && !HasPath(sortedOptions, _selectedCategory))
             {
-                _selectedCategory = null;
+                _selectedCategory = CategoryPath.GetParent(_selectedCategory);
             }
             var hasCreated = IsRootMenu
                 ? CreateRootMenu(sortedOptions)
@@ -414,16 +414,13 @@ namespace SRDebugger.OptionsExtend
             }
 
             var categoryInstance = CreateEmptyCategory(RootCategoryTitle, false);
+            var rootSegments = CategoryPath.CollectChildSegments(
+                sortedOptions.Where(kv => kv.Value.Count > 0).Select(kv => kv.Key),
+                null);
 
-            foreach (var kv in sortedOptions.OrderBy(p => p.Key))
+            foreach (var root in rootSegments)
             {
-                if (kv.Value.Count == 0)
-                {
-                    continue;
-                }
-
-                var category = kv.Key;
-                var control = CreateNavigationButton(category, () => EnterCategory(category));
+                var control = CreateNavigationButton(root, () => EnterCategory(root));
                 if (control == null)
                 {
                     continue;
@@ -481,15 +478,65 @@ namespace SRDebugger.OptionsExtend
 
         private bool CreateCategoryDetail(Dictionary<string, List<OptionDefinition>> sortedOptions)
         {
+            var childSegments = CategoryPath.CollectChildSegments(
+                sortedOptions.Where(kv => kv.Value.Count > 0).Select(kv => kv.Key),
+                _selectedCategory);
+
             List<OptionDefinition> options;
-            if (!sortedOptions.TryGetValue(_selectedCategory, out options) || options.Count == 0)
+            if (!sortedOptions.TryGetValue(_selectedCategory, out options))
+            {
+                options = new List<OptionDefinition>();
+            }
+
+            if (childSegments.Count == 0 && options.Count == 0)
             {
                 return false;
             }
 
-            var categoryInstance = CreateCategory(_selectedCategory, options);
+            var title = CategoryPath.GetDisplayName(_selectedCategory);
+            var categoryInstance = options.Count > 0
+                ? CreateCategory(title, options)
+                : CreateEmptyCategory(title, false);
+
             AddBackButton(categoryInstance);
-            return categoryInstance.Options.Count > 0;
+            InsertChildNavigationButtons(categoryInstance, childSegments);
+            return childSegments.Count > 0 || categoryInstance.Options.Count > 0;
+        }
+
+        private static bool HasPath(Dictionary<string, List<OptionDefinition>> sortedOptions, string path)
+        {
+            foreach (var kv in sortedOptions)
+            {
+                if (kv.Value.Count == 0)
+                {
+                    continue;
+                }
+
+                if (CategoryPath.IsUnder(kv.Key, path))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        private void InsertChildNavigationButtons(CategoryInstance categoryInstance, List<string> childSegments)
+        {
+            var insertIndex = 1;
+            foreach (var child in childSegments)
+            {
+                var childPath = CategoryPath.Combine(_selectedCategory, child);
+                var control = CreateNavigationButton(child, () => EnterCategory(childPath));
+                if (control == null)
+                {
+                    continue;
+                }
+
+                control.CachedTransform.SetParent(categoryInstance.CategoryGroup.Container, false);
+                control.CachedTransform.SetSiblingIndex(insertIndex);
+                insertIndex++;
+            }
         }
 
         private CategoryInstance CreateCategory(string title, List<OptionDefinition> options, bool allowPinSelection = true)
@@ -558,7 +605,7 @@ namespace SRDebugger.OptionsExtend
 
         private void AddBackButton(CategoryInstance categoryInstance)
         {
-            var control = CreateNavigationButton(BackButtonName, BackToRoot);
+            var control = CreateNavigationButton(BackButtonName, BackToParent);
             if (control == null)
             {
                 return;
@@ -576,11 +623,10 @@ namespace SRDebugger.OptionsExtend
             Populate();
         }
 
-        private void BackToRoot()
+        private void BackToParent()
         {
             SetSelectionModeEnabled(false);
-            ClearSearchText();
-            _selectedCategory = null;
+            _selectedCategory = CategoryPath.GetParent(_selectedCategory);
             Clear();
             Populate();
         }
