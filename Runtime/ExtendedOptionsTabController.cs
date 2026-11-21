@@ -39,10 +39,14 @@ namespace SRDebugger.OptionsExtend
         private readonly Dictionary<OptionDefinition, OptionsControlBase> _options =
             new Dictionary<OptionDefinition, OptionsControlBase>();
 
+        private const string RootCategoryTitle = "功能列表";
+        private const string BackButtonName = "返回";
+
         private bool _queueRefresh;
         private bool _selectionModeEnabled;
         private Canvas _optionCanvas;
         private float _lastLiveBindRefreshTime;
+        private string _selectedCategory;
 
         [RequiredField] public ActionControl ActionControlPrefab;
 
@@ -171,6 +175,14 @@ namespace SRDebugger.OptionsExtend
             if (!b)
             {
                 SetSelectionModeEnabled(false);
+
+                if (!IsRootMenu)
+                {
+                    _selectedCategory = null;
+                    Clear();
+                    Populate();
+                }
+
                 Refresh();
             }
             else if (b && CachedGameObject.activeInHierarchy)
@@ -186,6 +198,12 @@ namespace SRDebugger.OptionsExtend
 
         public void SetSelectionModeEnabled(bool isEnabled)
         {
+            if (IsRootMenu && isEnabled)
+            {
+                PinButton.isOn = false;
+                return;
+            }
+
             if (_selectionModeEnabled == isEnabled)
             {
                 return;
@@ -298,6 +316,24 @@ namespace SRDebugger.OptionsExtend
 
         protected void Populate()
         {
+            var sortedOptions = BuildSortedOptions();
+            if (!IsRootMenu && !sortedOptions.ContainsKey(_selectedCategory))
+            {
+                _selectedCategory = null;
+            }
+
+            SetPinUiVisible(!IsRootMenu);
+            var hasCreated = IsRootMenu
+                ? CreateRootMenu(sortedOptions)
+                : CreateCategoryDetail(sortedOptions);
+
+            NoOptionsNotice.SetActive(!hasCreated);
+
+            RefreshCategorySelection();
+        }
+
+        private Dictionary<string, List<OptionDefinition>> BuildSortedOptions()
+        {
             var sortedOptions = new Dictionary<string, List<OptionDefinition>>();
 
             foreach (var option in Service.Options.Options)
@@ -326,6 +362,14 @@ namespace SRDebugger.OptionsExtend
                 memberList.Add(option);
             }
 
+            return sortedOptions;
+        }
+
+        private bool CreateRootMenu(Dictionary<string, List<OptionDefinition>> sortedOptions)
+        {
+            SetSelectionModeEnabled(false);
+
+            var categoryInstance = CreateEmptyCategory(RootCategoryTitle, false);
             var hasCreated = false;
 
             foreach (var kv in sortedOptions.OrderBy(p => p.Key))
@@ -335,33 +379,38 @@ namespace SRDebugger.OptionsExtend
                     continue;
                 }
 
+                var category = kv.Key;
+                var control = CreateNavigationButton(category, () => EnterCategory(category));
+                if (control == null)
+                {
+                    continue;
+                }
+
+                control.CachedTransform.SetParent(categoryInstance.CategoryGroup.Container, false);
                 hasCreated = true;
-                CreateCategory(kv.Key, kv.Value);
             }
 
-            if (hasCreated)
-            {
-                NoOptionsNotice.SetActive(false);
-            }
-
-            RefreshCategorySelection();
+            return hasCreated;
         }
 
-        protected void CreateCategory(string title, List<OptionDefinition> options)
+        private bool CreateCategoryDetail(Dictionary<string, List<OptionDefinition>> sortedOptions)
+        {
+            List<OptionDefinition> options;
+            if (!sortedOptions.TryGetValue(_selectedCategory, out options) || options.Count == 0)
+            {
+                return false;
+            }
+
+            var categoryInstance = CreateCategory(_selectedCategory, options);
+            AddBackButton(categoryInstance);
+            return categoryInstance.Options.Count > 0;
+        }
+
+        private CategoryInstance CreateCategory(string title, List<OptionDefinition> options)
         {
             options.Sort((d1, d2) => d1.SortPriority.CompareTo(d2.SortPriority));
 
-            var groupInstance = SRInstantiate.Instantiate(CategoryGroupPrefab);
-            var categoryInstance = new CategoryInstance(groupInstance);
-
-            _categories.Add(categoryInstance);
-
-            groupInstance.CachedTransform.SetParent(ContentContainer, false);
-            groupInstance.Header.text = title;
-            groupInstance.SelectionModeEnabled = _selectionModeEnabled;
-
-            categoryInstance.CategoryGroup.SelectionToggle.onValueChanged.AddListener(
-                b => OnCategorySelectionToggle(categoryInstance, b));
+            var categoryInstance = CreateEmptyCategory(title, true);
 
             foreach (var option in options)
             {
@@ -374,13 +423,99 @@ namespace SRDebugger.OptionsExtend
                 }
 
                 categoryInstance.Options.Add(control);
-                control.CachedTransform.SetParent(groupInstance.Container, false);
+                control.CachedTransform.SetParent(categoryInstance.CategoryGroup.Container, false);
                 control.IsSelected = Service.PinnedUI.HasPinned(option);
                 control.SelectionModeEnabled = _selectionModeEnabled;
                 control.SelectionModeToggle.onValueChanged.AddListener(OnOptionSelectionToggle);
 
                 _options.Add(option, control);
                 _controls.Add(control);
+            }
+
+            return categoryInstance;
+        }
+
+        private CategoryInstance CreateEmptyCategory(string title, bool allowPinSelection)
+        {
+            var groupInstance = SRInstantiate.Instantiate(CategoryGroupPrefab);
+            var categoryInstance = new CategoryInstance(groupInstance);
+
+            _categories.Add(categoryInstance);
+
+            groupInstance.CachedTransform.SetParent(ContentContainer, false);
+            groupInstance.Header.text = title;
+            groupInstance.SelectionModeEnabled = allowPinSelection && _selectionModeEnabled;
+
+            if (allowPinSelection)
+            {
+                categoryInstance.CategoryGroup.SelectionToggle.onValueChanged.AddListener(
+                    b => OnCategorySelectionToggle(categoryInstance, b));
+            }
+
+            return categoryInstance;
+        }
+
+        private OptionsControlBase CreateNavigationButton(string title, Action onClick)
+        {
+            var option = OptionDefinition.FromMethod(title, onClick, RootCategoryTitle);
+            var control = OptionControlFactory.CreateControl(option, RootCategoryTitle);
+
+            if (control == null)
+            {
+                Debug.LogError("[SRDebugger.OptionsExtend] Failed to create navigation control for {0}".Fmt(title));
+                return null;
+            }
+
+            control.SelectionModeEnabled = false;
+            return control;
+        }
+
+        private void AddBackButton(CategoryInstance categoryInstance)
+        {
+            var control = CreateNavigationButton(BackButtonName, BackToRoot);
+            if (control == null)
+            {
+                return;
+            }
+
+            control.CachedTransform.SetParent(categoryInstance.CategoryGroup.Container, false);
+            control.CachedTransform.SetAsFirstSibling();
+        }
+
+        private void EnterCategory(string category)
+        {
+            SetSelectionModeEnabled(false);
+            _selectedCategory = category;
+            Clear();
+            Populate();
+        }
+
+        private void BackToRoot()
+        {
+            SetSelectionModeEnabled(false);
+            _selectedCategory = null;
+            Clear();
+            Populate();
+        }
+
+        private bool IsRootMenu
+        {
+            get { return string.IsNullOrEmpty(_selectedCategory); }
+        }
+
+        private void SetPinUiVisible(bool visible)
+        {
+            if (!visible)
+            {
+                SetSelectionModeEnabled(false);
+            }
+
+            PinButton.gameObject.SetActive(visible);
+            PinPromptText.SetActive(visible && _selectionModeEnabled);
+
+            if (PinPromptSpacer != null)
+            {
+                PinPromptSpacer.SetActive(false);
             }
         }
 
