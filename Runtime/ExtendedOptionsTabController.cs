@@ -8,6 +8,7 @@ namespace SRDebugger.OptionsExtend
     using Internal;
     using Services;
     using SRF;
+    using SRF.UI.Layout;
     using UI.Controls;
     using UI.Controls.Data;
     using UI.Other;
@@ -52,6 +53,7 @@ namespace SRDebugger.OptionsExtend
         private string _selectedCategory;
         private InputField _searchInputField;
         private string _searchText = "";
+        private GameObject _topOptionsContainer;
 
         [RequiredField] public ActionControl ActionControlPrefab;
 
@@ -201,12 +203,6 @@ namespace SRDebugger.OptionsExtend
 
         public void SetSelectionModeEnabled(bool isEnabled)
         {
-            if (IsRootMenu && isEnabled)
-            {
-                PinButton.isOn = false;
-                return;
-            }
-
             if (_selectionModeEnabled == isEnabled)
             {
                 return;
@@ -229,7 +225,7 @@ namespace SRDebugger.OptionsExtend
 
             foreach (var cat in _categories)
             {
-                cat.CategoryGroup.SelectionModeEnabled = isEnabled;
+                cat.CategoryGroup.SelectionModeEnabled = isEnabled && cat.Options.Count > 0;
             }
 
             RefreshCategorySelection();
@@ -326,9 +322,10 @@ namespace SRDebugger.OptionsExtend
         {
             var sortedOptions = BuildSortedOptions();
 
+            SetPinUiVisible(true);
+
             if (IsSearchActive)
             {
-                SetPinUiVisible(false);
                 var hasSearchResults = CreateSearchResults(sortedOptions);
                 NoOptionsNotice.SetActive(!hasSearchResults);
                 RefreshCategorySelection();
@@ -339,8 +336,6 @@ namespace SRDebugger.OptionsExtend
             {
                 _selectedCategory = null;
             }
-
-            SetPinUiVisible(!IsRootMenu);
             var hasCreated = IsRootMenu
                 ? CreateRootMenu(sortedOptions)
                 : CreateCategoryDetail(sortedOptions);
@@ -387,8 +382,38 @@ namespace SRDebugger.OptionsExtend
         {
             SetSelectionModeEnabled(false);
 
-            var categoryInstance = CreateEmptyCategory(RootCategoryTitle, false);
             var hasCreated = false;
+
+            var topOptions = sortedOptions.Values
+                .SelectMany(list => list)
+                .Where(o => o.SortPriority < 0)
+                .OrderBy(o => o.SortPriority)
+                .ToList();
+
+            if (topOptions.Count > 0)
+            {
+                var topContainer = CreateTopOptionsContainer();
+
+                foreach (var option in topOptions)
+                {
+                    var control = OptionControlFactory.CreateControl(option, option.Category);
+                    if (control == null)
+                    {
+                        Debug.LogError("[SRDebugger.OptionsExtend] Failed to create option control for {0}".Fmt(option.Name));
+                        continue;
+                    }
+
+                    control.CachedTransform.SetParent(topContainer, false);
+                    control.IsSelected = Service.PinnedUI.HasPinned(option);
+                    control.SelectionModeEnabled = _selectionModeEnabled;
+                    control.SelectionModeToggle.onValueChanged.AddListener(OnOptionSelectionToggle);
+                    _options.Add(option, control);
+                    _controls.Add(control);
+                    hasCreated = true;
+                }
+            }
+
+            var categoryInstance = CreateEmptyCategory(RootCategoryTitle, false);
 
             foreach (var kv in sortedOptions.OrderBy(p => p.Key))
             {
@@ -411,6 +436,24 @@ namespace SRDebugger.OptionsExtend
             return hasCreated;
         }
 
+        private RectTransform CreateTopOptionsContainer()
+        {
+            var go = new GameObject("SR_TopOptions", typeof(RectTransform));
+            var rt = (RectTransform)go.transform;
+            rt.SetParent(ContentContainer, false);
+            rt.localScale = Vector3.one;
+
+            var flow = go.AddComponent<FlowLayoutGroup>();
+            flow.ChildForceExpandWidth = false;
+            flow.ChildForceExpandHeight = false;
+            flow.Spacing = 4f;
+            flow.padding = new RectOffset(0, 0, 0, 4);
+            flow.childAlignment = TextAnchor.UpperLeft;
+
+            _topOptionsContainer = go;
+            return rt;
+        }
+
         private bool CreateSearchResults(Dictionary<string, List<OptionDefinition>> sortedOptions)
         {
             SetSelectionModeEnabled(false);
@@ -429,7 +472,7 @@ namespace SRDebugger.OptionsExtend
                     continue;
                 }
 
-                CreateCategory(kv.Key, matched);
+                CreateCategory(kv.Key, matched, true);
                 hasCreated = true;
             }
 
@@ -449,11 +492,11 @@ namespace SRDebugger.OptionsExtend
             return categoryInstance.Options.Count > 0;
         }
 
-        private CategoryInstance CreateCategory(string title, List<OptionDefinition> options)
+        private CategoryInstance CreateCategory(string title, List<OptionDefinition> options, bool allowPinSelection = true)
         {
             options.Sort((d1, d2) => d1.SortPriority.CompareTo(d2.SortPriority));
 
-            var categoryInstance = CreateEmptyCategory(title, true);
+            var categoryInstance = CreateEmptyCategory(title, allowPinSelection);
 
             foreach (var option in options)
             {
@@ -703,6 +746,12 @@ namespace SRDebugger.OptionsExtend
 
         void Clear()
         {
+            if (_topOptionsContainer != null)
+            {
+                Destroy(_topOptionsContainer);
+                _topOptionsContainer = null;
+            }
+
             foreach (var categoryInstance in _categories)
             {
                 Destroy(categoryInstance.CategoryGroup.gameObject);
